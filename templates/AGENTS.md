@@ -17,6 +17,8 @@ Resolve CODEX_HOME from the environment or the real home of the loaded skill
   Inspect evidence first; ask at most three material decisions per round.
   Continue independent work, conclude with decisions and acceptance checks,
   and do not enter an unrequested phase.
+- Start a stretch pass (100x faster, delete half the code, every past fix as a
+  property test, hunt all invariants) only when the user asks for one.
 - One objective remains one task across sessions, corrections and retries.
   Preserve authorization, accepted results, reproducibility dependencies, failures
   and cumulative usage. A new session is not reason to rerun research or reviews.
@@ -42,6 +44,10 @@ Resolve CODEX_HOME from the environment or the real home of the loaded skill
   commit, compare total staged path count with the expected count; abort on
   mismatch, and unstage only this task's paths. Never commit secrets, environment
   files, credentials, caches or unrelated changes.
+- A bug fix in code that has tests adds a test that fails without the fix.
+  Use a property test only where the project already has the library or the
+  user agrees to add it; pin its seed. A counterexample means the code, the
+  property or the test setup is wrong: investigate, then say which.
 - Save complete stdout/stderr per execution before reporting command, tool
   versions, current exit/test counts, failure excerpts and log path/hash.
   Disclose truncation. Missing/failed/integrity-mismatched capture is unknown or
@@ -105,6 +111,10 @@ Resolve CODEX_HOME from the environment or the real home of the loaded skill
   work plus required visual verification; preserve tracked edits and comments.
   Manuscripts/rebuttals/reviews use academic-writing-skills first; advisor-group
   papers also senior-author-review. Preserve academic evidence and findings.
+- Analysis and paper repos: before claiming a result, check the repo's
+  invariants that apply to the runs behind it: each keeps its record (model,
+  seed, settings where they apply), framework and case settings stay
+  separate, frozen cases do not change.
 - Use Fable only for large/high-risk/multi-agent/phase-gated work when the repo
   documents its valid entrypoint; load only that route, never a global user path.
 - Trading is ETF-only unless the user explicitly requests individual stocks.
