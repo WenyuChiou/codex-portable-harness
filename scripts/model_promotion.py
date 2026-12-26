@@ -260,7 +260,7 @@ def valid_attestation(
 ) -> tuple[bool, str]:
     settings = policy.get("role_promotion", {})
     candidate = settings.get("candidates", {}).get(task_class)
-    baseline = policy.get("routes", {}).get(task_class)
+    baseline = settings.get("baselines", {}).get(task_class)
     if not isinstance(candidate, dict) or not isinstance(baseline, dict):
         return False, "no approved candidate for task class"
     if value is None:

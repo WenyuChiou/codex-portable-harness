@@ -57,9 +57,11 @@ Resolve CODEX_HOME from the environment or the real home of the loaded skill
 ## Govern delegation and recovery
 
 - Read `bounded-agent-harness` for delegation, open-ended loops or governed
-  recovery. Sole agent budget: portable-harness/policies/agent-budget.yaml;
-  model/effort source: portable-harness/policies/model-routing.json. Fail closed
-  on unreadable policy; do not copy budgets or model maps here.
+  recovery. The sole agent budget is portable-harness/policies/agent-budget.yaml.
+  The policy in portable-harness/policies/model-routing.json selects roles.
+  Inherit the active parent session's model and effort by default. Honor explicit
+  user choices and verify host support for the exact model, effort and role.
+  Fail closed on unreadable policy. Do not copy budgets or model maps here.
 - Use public v2 checkpoints, migrate v1 without rewriting it, and recheck
   skill/policy versions on resume. Update/evaluate before each spawn and after
   substantive execution/recovery cycles. Flush actual counters at boundaries;

@@ -24,6 +24,7 @@ import policy_engine  # noqa: E402
 from common import load_json  # noqa: E402
 from agent_collab_harness.goals import new_goal, advance_checkpoint  # noqa: E402
 import test_harness  # noqa: E402
+from test_host_routing import roster  # noqa: E402
 
 NOW = datetime(2026, 9, 22, 12, tzinfo=timezone.utc)
 
@@ -34,7 +35,7 @@ def policy():
 
 def evidence(task_class="mechanical"):
     value = policy()
-    baseline = value["routes"][task_class]
+    baseline = value["role_promotion"]["baselines"][task_class]
     candidate = value["role_promotion"]["candidates"][task_class]
     environment = {"host_id": "a" * 64, "os": "windows", "python_version": "3.13",
                    "codex_version": "0.153.3", "service_tier": "unconfigured"}
@@ -115,24 +116,20 @@ class PromotionTests(unittest.TestCase):
         self.assertEqual(plan["action"], "plan_only")
         self.assertIsNone(plan["model"])
         self.assertTrue(plan["reselect_on_execution"])
-        execute = route_execution.route_execution(
-            "mechanical", task_effect="write", policy=value, now=NOW,
-            promotion_attestation=proof, promotion_environment=environment,
-            promotion_suite_hash="b" * 64, candidate_deployed=True,
-            available_models=["gpt-5.6-luna", "gpt-6-luna"])
+        # Even valid candidate evidence cannot switch daily dispatch.
+        self.assertTrue(model_promotion.valid_attestation(
+            proof, value, "mechanical", environment, now=NOW, suite_hash="b" * 64)[0])
+        args = dict(policy=value, parent_model="gpt-5.6-luna", parent_effort="low",
+                    host_roster=roster({"gpt-5.6-luna": ["low"], "gpt-6-luna": ["low"]}))
+        with patch.object(model_promotion, "host_attestation", side_effect=AssertionError):
+            execute = route_execution.route_execution("mechanical", **args)
         self.assertEqual((execute["model"], execute["role"]),
-                         ("gpt-6-luna", "portable-mechanical-next"))
-        self.assertTrue(execute["promotion_active"])
+                         ("gpt-5.6-luna", "portable-mechanical"))
+        self.assertFalse(execute["promotion_active"])
         missing = route_execution.route_execution(
-            "mechanical", policy=value, now=NOW, promotion_attestation=proof,
-            promotion_environment=environment, promotion_suite_hash="b" * 64,
-            candidate_deployed=True, available_models=["gpt-5.6-luna"])
-        self.assertEqual(missing["model"], "gpt-5.6-luna")
-        self.assertFalse(missing["promotion_active"])
-        denied = route_execution.route_execution(
-            "mechanical", permission_denied=True, policy=value,
-            promotion_attestation=proof, promotion_environment=environment,
-            candidate_deployed=True, available_models=["gpt-6-luna"])
+            "mechanical", available_models=["gpt-6-luna"], **args)
+        self.assertEqual(missing["action"], "parent_decides")
+        denied = route_execution.route_execution("mechanical", permission_denied=True, **args)
         self.assertEqual(denied["action"], "blocked")
 
     def test_host_local_json_and_candidate_deployment(self):
@@ -216,7 +213,8 @@ class PromotionTests(unittest.TestCase):
         plan = route_execution.route_execution("implementation", mode="plan", policy=policy())
         self.assertEqual(plan["action"], "plan_only")
         route = route_execution.route_execution("implementation", policy=policy(),
-                                                available_models=["gpt-5.6-sol"])
+                                                parent_model="gpt-5.6-sol", parent_effort="medium",
+                                                host_roster=roster({"gpt-5.6-sol": ["medium"]}))
         self.assertEqual((route["action"], route["model"]), ("dispatch", "gpt-5.6-sol"))
 
 

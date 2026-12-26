@@ -90,19 +90,13 @@ inputs remain fail closed while the primary agent diagnoses them read-only.
 Neither maintenance nor waiting alone is a reason to ask the user to continue.
 Synthetic replay tests do not establish a real-task human-intervention rate.
 
-Model mapping is defined only in `policies/model-routing.json`; agent files must
-match it. Planning permits read-only organization and exploration, while
-implementation and state changes remain blocked. Classify task effects separately
-with `--task-effect`; read-only mechanical output stays in the response. Governance stays with the
-parent; independent review uses another context. Daily task-class routing is enabled
-by user preference without benchmark admission. Evidence remains necessary for
-measured quality or efficiency claims. Explicit experimental
-selection is evaluation-only and cannot authorize normal dispatch. Unknown cost
-is null, not zero. No speed/cost improvement is claimed by this release.
-
-The current parent session model and explicit quality escalation complement
-daily routing. An evidence-bound difficult task can select the configured
-escalation model while ordinary bounded tasks use their configured task-class model.
+The daily policy maps task classes to roles. Supply the current host roster,
+parent model and effort to the selector. The bare command above demonstrates
+the missing-input decision only. The selected role must support the exact
+model and effort. Only an explicit user choice can replace an inherited field.
+Independent review requires a separate context. Plan stays read-only and
+permission refusals block dispatch. Strict mode requires proof for the exact
+selection. Benchmark admission and experimental selection remain separate.
 The router does not switch the host model, provide computer-use access, or authorize
 execution. See [model routing](docs/MODEL_ROUTING.md) for triggers and usage.
 

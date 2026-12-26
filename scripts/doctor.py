@@ -230,20 +230,23 @@ def check_agent_configuration() -> list[Finding]:
     """Check our deliberately small standalone-agent subset on Python 3.10+."""
     try:
         policy = load_json(REPO_ROOT / "policies" / "model-routing.json")
+        if policy["schema_version"] != 2:
+            raise ValueError("host routing requires policy version 2")
+        expected_roles = {
+            "mechanical": {"role": "portable-mechanical", "read_only_role": "portable-mechanical-readonly"},
+            "exploration": {"role": "portable-explorer"},
+            "implementation": {"role": "portable-worker"},
+        }
+        if policy["routes"] != expected_roles or policy["independent_reviewer"] != "inherit-parent":
+            raise ValueError("daily roles must preserve task boundaries and inherit host settings")
         for category, route in policy["routes"].items():
-            roles = [route["role"]]
-            if category == "mechanical":
-                roles.append(route["read_only_role"])
-            for role in roles:
+            for role in route.values():
                 path = REPO_ROOT / "agents" / (role + ".toml")
                 text = path.read_text(encoding="utf-8")
-                for key, expected in (("name", role), ("model", route["model"]),
-                                      ("model_reasoning_effort", route["effort"])):
-                    found = re.findall(r'^' + re.escape(key) + r'\s*=\s*"([^"\r\n]+)"\s*$', text, re.MULTILINE)
-                    if found != [expected]:
-                        raise ValueError(f"{path.name}: {key} differs from canonical routing")
-                if re.search(r"^(?:service_tier|approval_policy)\s*=", text, re.MULTILINE):
-                    raise ValueError(f"{path.name}: forbidden tier/approval override")
+                if re.findall(r'^name\s*=\s*"([^"]+)"', text, re.MULTILINE) != [role]:
+                    raise ValueError(f"{path.name}: mismatched role")
+                if re.search(r"^\s*(?:model|model_reasoning_effort|service_tier|approval_policy)\s*=", text, re.MULTILINE):
+                    raise ValueError(f"{path.name}: forbidden host override")
                 if 'developer_instructions = """' not in text:
                     raise ValueError(f"{path.name}: missing instructions")
                 if category == "exploration" or role == route.get("read_only_role"):
@@ -252,9 +255,7 @@ def check_agent_configuration() -> list[Finding]:
         escalation = policy["quality_escalation"]
         if (
             type(escalation["enabled"]) is not bool
-            or not isinstance(escalation["model"], str)
-            or not escalation["model"].strip()
-            or escalation["effort"] not in {"low", "medium", "high", "xhigh", "max"}
+            or "model" in escalation or "effort" in escalation
             or escalation["role"] != "default"
             or escalation["exploration_role"] != "portable-quality-explorer"
             or escalation["review_role"] != "code-reviewer"
@@ -269,14 +270,12 @@ def check_agent_configuration() -> list[Finding]:
         quality_path = REPO_ROOT / "agents" / (escalation["exploration_role"] + ".toml")
         quality_text = quality_path.read_text(encoding="utf-8")
         for key, expected in (("name", escalation["exploration_role"]),
-                              ("model", escalation["model"]),
-                              ("model_reasoning_effort", escalation["effort"]),
                               ("sandbox_mode", "read-only")):
             found = re.findall(r'^' + re.escape(key) + r'\s*=\s*"([^"\r\n]+)"\s*$', quality_text, re.MULTILINE)
             if found != [expected]:
                 raise ValueError(f"{quality_path.name}: {key} differs from canonical quality route")
-        if re.search(r"^(?:service_tier|approval_policy)\s*=", quality_text, re.MULTILINE):
-            raise ValueError(f"{quality_path.name}: forbidden tier/approval override")
+        if re.search(r"^\s*(?:model|model_reasoning_effort|service_tier|approval_policy)\s*=", quality_text, re.MULTILINE):
+            raise ValueError(f"{quality_path.name}: forbidden host override")
         if 'developer_instructions = """' not in quality_text:
             raise ValueError(f"{quality_path.name}: missing instructions")
         primary = policy["primary_preference"]
@@ -288,7 +287,10 @@ def check_agent_configuration() -> list[Finding]:
             or promotion["maximum_cost_proxy_regression_percent"] > 15):
             raise ValueError("promotion thresholds are weaker than the approved gate")
         for category, candidate in promotion["candidates"].items():
-            if category not in policy["routes"] or candidate["model"] not in promotion["api_usd_per_million_tokens"]:
+            baseline = promotion["baselines"][category]
+            if (category not in policy["routes"] or not baseline["effort"]
+                or baseline["model"] not in promotion["api_usd_per_million_tokens"]
+                or candidate["model"] not in promotion["api_usd_per_million_tokens"]):
                 raise ValueError("candidate route or price is missing")
             for role in model_promotion.candidate_roles(candidate):
                 path = model_promotion.candidate_agent_source(role)

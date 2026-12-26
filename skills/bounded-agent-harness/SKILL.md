@@ -121,18 +121,17 @@ in `docs/TASK_COMPLETION.md` of the portable repository distinguish commands,
 artifacts, UI journeys and handoffs; event claims require trusted source adapters.
 They add no executor, budget, per-poll checkpoint or approval.
 
-Before useful independent delegation, call
-`route_execution.py select --task-class CLASS` with current model availability.
-Trivial/coherent work stays with the parent. Planning permits read-only
-organization and exploration, not implementation. Governance/security/final judgments stay with
-the parent; required reviewers use a separate context and normally inherit its model.
-Daily task routing follows the enabled canonical policy without requiring a
-benchmark attestation. Classify each useful bounded task, then use the returned
-role/model/effort; do not ask the user to pick a model for routine work. Optional
-strict attestation mode remains available for evidence-gated dispatch.
-Experimental routing is evaluation-only. Preserve service tier and execution gates.
-Log model, effort, reason, expected evidence, and unavailable-model decisions.
-Never switch models to bypass a platform or permission refusal.
+Before useful delegation, call `route_execution.py select --task-class CLASS`
+with `--parent-model`, `--parent-effort` and a fresh `--host-roster` as described
+in `docs/MODEL_ROUTING.md`. Verify role, model, effort and read-only constraints
+against the native host. Use `--requested-model` or `--requested-effort` only
+for an explicit user choice. Never guess a version or switch after a denial.
+Require `action=dispatch` and the native and checkpoint gates. Experimental
+results are evaluation-only. Log model, effort, reason, expected evidence and
+unavailable decisions. Preserve service tier. Pass `--require-attestation`
+when a stricter project proof rule applies.
+Keep small tasks, governance, security and final judgment with the parent.
+Independent review requires its own context even when inheriting the parent.
 
 Classify effects separately: pass `--task-effect read-only` for mechanical
 organization of supplied facts, including in Plan; use `write` for any file, UI,
@@ -150,28 +149,17 @@ deliverable and acceptance check; do not pin a future model or dispatch it.
 The router returns `plan_only` and `reselect_on_execution` for these tasks.
 Read-only Plan work may dispatch under normal gates. At execution or a later
 session boundary, call the router again with current model availability,
-permissions, policy and host-local promotion evidence. An already running child
+permissions, policy and applicable daily evidence. An already running child
 keeps its model until it finishes. Reuse accepted results whose relevant inputs
 are unchanged; do not repeat them merely because a model or session changed.
 Review correction and eligible slice advance preserve cumulative usage and
 authorization. Reclassify a task needing more investigation or judgment rather
 than repeatedly retrying a mismatched worker.
 
-The policy's `primary_preference` inherits the active parent session; it does not
-change the host's current model. Candidate role models require a valid local
-eight-pair attestation, current policy and suite hashes, matching runtime, an
-available model, and a managed deployed agent. Missing or stale proof keeps the
-baseline route; it does not interrupt an authorized goal or trigger blind model
-retries. A CLI/model refusal is a concrete unavailable-model signal: diagnose
-once and use a safe available route at the next child boundary. Never switch a
-running child or bypass permission denial. Explicit `quality_escalation` is
-separate from daily task routing and makes no measured cost or quality claim.
-For a difficult bounded task, call the router with the actual `--parent-model`,
-an allowed `--escalation-reason`, and `--evidence-ref` for the concrete difficulty.
-Use the returned model/effort only when action=dispatch and the checkpoint also
-allows spawning. Missing evidence, tools or model availability requires a parent
-decision, not a silent fallback. A required review may use the escalation model;
-the parent retains scope, permissions, implementation ownership and final judgment.
+Benchmark admission remains separate from daily selection. Escalation requires
+an allowed `--escalation-reason` and a concrete `--evidence-ref`. It never
+authorizes an implicit model or effort change. Retain prior failures and ask
+the parent to resolve missing capabilities. A pending review stays pending.
 
 Do not escalate routine reads, CI polling, straightforward edits, or ordinary
 browser operations. Complex computer use may qualify when visual ambiguity or
