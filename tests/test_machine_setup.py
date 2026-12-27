@@ -52,6 +52,20 @@ class ManagedResearchTests(unittest.TestCase):
             self.assertEqual(passed["GIT_CONFIG_VALUE_1"], "true")
             self.assertEqual(os.environ["GIT_CONFIG_COUNT"], "1")
 
+    def test_pip_preserves_git_bytes_without_changing_parent_config(self):
+        process = mock.Mock(returncode=0, stdout="ok", stderr="")
+        initial = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.autocrlf",
+                   "GIT_CONFIG_VALUE_0": "true"}
+        with mock.patch.dict(os.environ, initial), \
+             mock.patch.object(machine_profile.subprocess, "run", return_value=process) as invocation:
+            machine_profile.run(["python", "-m", "pip", "install", "fixture"])
+            env = invocation.call_args.kwargs["env"]
+            last = int(env["GIT_CONFIG_COUNT"]) - 1
+            self.assertEqual(env[f"GIT_CONFIG_KEY_{last}"], "core.autocrlf")
+            self.assertEqual(env[f"GIT_CONFIG_VALUE_{last}"], "false")
+            self.assertEqual(env["GIT_CONFIG_VALUE_0"], "true")
+            self.assertEqual({k: os.environ[k] for k in initial}, initial)
+
     def test_audit_checks_every_manifest_file_and_reports_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -427,8 +441,17 @@ class NativeAcceptanceTests(unittest.TestCase):
         evidence["dispatch"][0]["model"] = "other-model"
         self.assertFalse(agent_smoke.accepted(cases, result, evidence))
 
+    def test_missing_research_distribution_stops_before_probes(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(verify_installation, "command_check", side_effect=AssertionError("probe ran")), \
+             self.assertRaisesRegex(ValueError, "missing, stale or duplicate research-hub-pipeline"):
+            verify_installation.verify(Path(tmp), sandbox=False)
+
     def test_pending_auth_never_turns_into_authenticated_pass(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(verify_installation, "check_ownership", return_value={"status": "PASS"}), mock.patch.object(verify_installation, "command_check", return_value={"status": "PASS"}):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(verify_installation.research_identity, "check", return_value={"state": "matched"}), \
+             mock.patch.object(verify_installation, "check_ownership", return_value={"status": "PASS"}), \
+             mock.patch.object(verify_installation, "command_check", return_value={"status": "PASS"}):
             report = verify_installation.verify(Path(tmp), sandbox=False)
             self.assertEqual(report["authenticated_services"], "NOT_CHECKED")
             self.assertTrue(report["pending"])
