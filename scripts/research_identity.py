@@ -67,6 +67,26 @@ def _recorded(home: Path, info: Path, *paths: Path) -> None:
             raise ValueError(f"unverified installed payload: {path.name}")
 
 
+def _posix_launcher_bound(raw: bytes, target: bytes) -> bool:
+    # Match distlib's literal preamble only. Never parse or run shell input.
+    if not target.startswith(b"/") or re.search(rb"[\x00-\x1f\x7f]", target):
+        return False
+    if b" " not in target and raw.startswith(b"#!" + target + b"\n"):
+        return True
+
+    # A long path is emitted bare. Spaces trigger double quotes, which
+    # still allow substitution. The same line is a Python triple-quoted string.
+    if b" " in target:
+        if any(token in target for token in (b'"', b"$", b"`", b"\\", b"'''")):
+            return False
+        argument = b'"' + target + b'"'
+    elif re.fullmatch(rb"[/A-Za-z0-9_@%+=:,.\x80-\xff-]+", target):
+        argument = target
+    else:
+        return False
+    return raw.startswith(b"#!/bin/sh\n'''exec' " + argument + b' "$0" "$@"\n' + b"' '''\n")
+
+
 def _launchers(home: Path, info: Path) -> None:
     runtime = home / "research-runtime"
     marker = runtime / "pyvenv.cfg"
@@ -86,7 +106,7 @@ def _launchers(home: Path, info: Path) -> None:
     if os.name == "nt":
         bound = any(b"#!" + arg + b"\nPK" in raw for arg in (target, b'"' + target + b'"'))
     else:
-        bound = raw.startswith(b"#!" + target + b"\n")
+        bound = _posix_launcher_bound(raw, target)
     if not bound:
         raise ValueError("Research Hub launcher targets another interpreter")
 

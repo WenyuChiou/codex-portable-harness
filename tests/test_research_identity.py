@@ -328,3 +328,46 @@ class ResearchIdentityTests(unittest.TestCase):
                                   type("Shadow", (), {"origin": str(self.home / "notebooklm.py")})]
             with self.assertRaisesRegex(RuntimeError, "notebooklm import origin"):
                 runtime_probe.probe(self.runtime, True)
+
+
+class PosixLauncherTests(unittest.TestCase):
+    @staticmethod
+    def trampoline(argument):
+        return (b"#!/bin/sh\n'''exec' " + argument + b' "$0" "$@"\n'
+                b"' '''\nimport sys\n")
+
+    def test_pip_direct_space_long_and_quoted_apostrophe(self):
+        bound = setup.research_identity._posix_launcher_bound
+        direct = b"/tmp/venv/bin/python"
+        self.assertTrue(bound(b"#!" + direct + b"\nimport sys\n", direct))
+        long = b"/tmp/" + b"x" * 140 + b"/bin/python"
+        self.assertTrue(bound(self.trampoline(long), long))
+        for path in (b"/tmp/two words/bin/python", b"/tmp/Pat's files/bin/python"):
+            self.assertTrue(bound(self.trampoline(b'"' + path + b'"'), path))
+            self.assertFalse(bound(self.trampoline(path), path))
+            self.assertFalse(bound(b"#!" + path + b"\n", path))
+
+    def test_wrong_interpreter_arguments_or_shell_commands_are_refused(self):
+        bound = setup.research_identity._posix_launcher_bound
+        path = b"/tmp/my home/bin/python"
+        good = self.trampoline(b'"' + path + b'"')
+        for bad in (
+            b"#!/other/python\n", self.trampoline(b'"/other/python"'),
+            good.replace(b"exec'", b"exec' env"),
+            good.replace(b' "$0"', b' -I "$0"'),
+            good.replace(b' "$@"', b' "$@"; false'),
+            good.replace(b' "$@"', b""),
+            good.replace(b"/bin/sh\n", b"/bin/sh\nfalse\n"),
+            good.replace(b"' '''\n", b"' '''; false\n"),
+        ):
+            with self.subTest(launcher=bad):
+                self.assertFalse(bound(bad, path))
+
+    def test_matching_but_shell_active_path_is_not_literal(self):
+        bound = setup.research_identity._posix_launcher_bound
+        for special in (b"$HOME", b"$(false)", b"`false`", b'"', b"\\", b"\n", b"'''"):
+            path = b"/tmp/my home/" + special + b"/bin/python"
+            self.assertFalse(bound(self.trampoline(b'"' + path + b'"'), path))
+        for special in (b";", b"|", b"&", b"*", b"'", b"\t", b"\n"):
+            path = b"/tmp/" + b"x" * 140 + special + b"/bin/python"
+            self.assertFalse(bound(self.trampoline(path), path))
