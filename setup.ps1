@@ -29,7 +29,7 @@ foreach ($command in @('git', 'npm', 'codex')) {
     if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "Missing prerequisite: $command" }
 }
 # Check before creating directories: never install into another product's home.
-Invoke-Checked $Python @('-B', (Join-Path $repo 'scripts\setup_machine.py'), '--research-python', $ResearchPython)
+Invoke-Checked $Python @('-B', (Join-Path $repo 'scripts\setup_machine.py'), '--require-build-path', '--research-python', $ResearchPython)
 $scratch = Join-Path $codexRoot 'tmp'
 New-Item -ItemType Directory -Path $scratch -Force | Out-Null
 $previousTemporary = @{ TEMP=$env:TEMP; TMP=$env:TMP; PIP_CACHE_DIR=$env:PIP_CACHE_DIR }

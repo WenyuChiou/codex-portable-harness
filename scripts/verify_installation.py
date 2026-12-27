@@ -11,12 +11,13 @@ from pathlib import Path
 
 from bootstrap import _reject_symlinks
 from common import REPO_ROOT, active_codex_home, atomic_write_json, load_json, sha256
-from machine_profile import relative_path
+from machine_profile import profile, relative_path
+import research_identity
 from setup_machine import python_at
 from doctor import check_skill_deployment
 
 
-def check_ownership(home: Path, manifest: Path) -> dict:
+def check_ownership(home: Path, manifest: Path, spec: dict | None = None) -> dict:
     _reject_symlinks(manifest, home)
     if not manifest.is_file():
         return {"check": "research-files", "status": "FAIL", "detail": "Research profile has not recorded ownership"}
@@ -30,6 +31,15 @@ def check_ownership(home: Path, manifest: Path) -> dict:
         _reject_symlinks(target, home)
         if not target.is_file() or sha256(target) != digest:
             mismatches.append(name)
+    # An interrupted upgrade can leave a consistent but stale ownership journal.
+    # Check these pins only at installed verification, never before owned upgrades.
+    if spec is not None and spec.get("notebooklm_mode") == "sdk":
+        for name in research_identity.MODULES:
+            if name.startswith("skills_data/"):
+                deployed = "skills/" + name.removeprefix("skills_data/")
+                if (data["files"].get(deployed) != spec["research_module_sha256"][name]
+                        and deployed not in mismatches):
+                    mismatches.append(deployed)
     return {"check": "research-files", "status": "FAIL" if mismatches else "PASS",
             "count": len(data["files"]), "mismatches": mismatches}
 
@@ -46,7 +56,11 @@ def command_check(name: str, command: list[str], *, timeout: int = 90) -> dict:
         return {"check": name, "status": "FAIL", "error_type": type(exc).__name__}
 
 
-def check_compatibility(home: Path, site: Path) -> dict:
+def check_compatibility(home: Path, site: Path, spec: dict | None = None) -> dict:
+    if spec is not None and research_identity.check(home, spec, installed=True)["state"] == "matched":
+        if site != research_identity.site_path(home):
+            raise ValueError("research probe did not use the verified site")
+        return {"check": "notebooklm-compatibility", "status": "PASS", "mode": "verified-sdk"}
     manifest = home / "machine-setup/compatibility/notebooklm-auth.upstream.json"
     original = manifest.with_suffix(".py")
     target = site / "research_hub/notebooklm/auth.py"
@@ -58,8 +72,10 @@ def check_compatibility(home: Path, site: Path) -> dict:
 
 
 def verify(home: Path, *, sandbox: bool, codex: str = "codex") -> dict:
+    spec = profile()
+    research_identity.check(home, spec, installed=True)
     findings = [asdict(item) for item in check_skill_deployment(home)]
-    findings.append(check_ownership(home, home / "machine-setup/research-ownership.json"))
+    findings.append(check_ownership(home, home / "machine-setup/research-ownership.json", spec))
     expected = ["portable-mechanical", "portable-mechanical-readonly", "portable-explorer",
                 "portable-quality-explorer", "portable-worker", "code-reviewer",
                 "banned-word-auditor", "harness-drift-monitor", "silent-failure-hunter-py"]
@@ -80,7 +96,7 @@ def verify(home: Path, *, sandbox: bool, codex: str = "codex") -> dict:
     defuddle = home / "research-node/node_modules/.bin" / ("defuddle.cmd" if os.name == "nt" else "defuddle")
     research_probe = next((item.get("probe") for item in findings if item.get("check") == "research-python"), None)
     if research_probe and research_probe.get("purelib"):
-        findings.append(check_compatibility(home, Path(research_probe["purelib"])))
+        findings.append(check_compatibility(home, Path(research_probe["purelib"]), spec))
     agy = shutil.which("agy")
     installation = home / "machine-setup/installation.json"
     if installation.exists():

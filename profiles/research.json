@@ -4,7 +4,7 @@
   "sources": [
     {
       "repo": "WenyuChiou/research-hub",
-      "commit": "2f860f8b56a77c4ce9364e8f7de948040a2ef7f3",
+      "commit": "2ab55bc90fb55c75dff5e00717a2a6481e97f381",
       "skills": [
         "skills/gap-to-topic",
         "skills/literature-triage-matrix",
@@ -61,8 +61,8 @@
     ]
   },
   "research_distribution": "research-hub-pipeline",
-  "research_version": "1.2.0",
-  "research_source_max_path": 111,
+  "research_version": "1.16.0",
+  "research_source_max_path": 115,
   "research_extras": [
     "import",
     "playwright",
@@ -78,14 +78,22 @@
   "node_docx": "9.12.0",
   "antigravity_manifest_base": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app",
   "antigravity_tested_version": "1.4.2",
-  "notebooklm_upstream_sha256": "9f86aeb7724211b3bf0c753b3ce6f6c26200883a5df45df451f2b78a67ce9369",
-  "notebooklm_legacy_patches": {
-    "99b519912d9827636e63fba401e6cbfb3059eefbd3a863ce502c35bdbac87058": "research-runtime/compatibility-backups/notebooklm-auth.upstream.py"
-  },
+  "notebooklm_upstream_sha256": "c42c96b6bc8a6be30848043900e7b8377523e82d877d88db4ba34c6c23339205",
   "previous_agent_sha256": {
     "banned-word-auditor": "f93156d8cce7428c13244bbd204e1c9b458025063e0c1ac0de5d4302813be204",
     "code-reviewer": "fcb8ab9d7367f5ea7601139885d5dbbe96284dfe3f348803abef00e963b82c64",
     "harness-drift-monitor": "38fa6e706d5057d3a51863976f51983296e3db3c6f2f5b835446cabcfbad6e2a",
     "silent-failure-hunter-py": "b7b7d2810e42ab0df51539ee50dc9df021681b8d8ef97224e3152f715ce5e3e0"
+  },
+  "notebooklm_mode": "sdk",
+  "research_module_sha256": {
+    "__init__.py": "ae61316878020d89f166ba21dc3d6b8ad2254fc005c902354bdad0b5908f7a5f",
+    "cli.py": "5e8fa5856cae1b33473e60aff8266b17e519e4d79aeb3f4d313524f238b3f787",
+    "cli_entry.py": "bfd0f915beb847dbd0e245c4f07f2ec19b52e13c1e8b05903328ac2f7d69a327",
+    "cli_workflow.py": "22a465e7e060a0c739478d334351d90a05008589b05037204e0a8cb02d943141",
+    "workflow_runtime.py": "7450c8601e57b30a3fdd036e937afb185e5db7b48f77a153d28887bd30fee4b6",
+    "skills_data/research-workflow-orchestrator/SKILL.md": "b995c4bbdc6861e8c2476712608f2b707bcc634cf555ed984ddffca33855e15c",
+    "skills_data/research-workflow-orchestrator/references/tool-adapters.md": "21cd8e47975bde978043bb89bc54c656905dd77f7ce0f641961120f778c5015a",
+    "skills_data/research-workflow-orchestrator/references/workflow-contract.md": "58381a69432c7be48ee77d23fe3b0fbc45dd58bc099d4c7dc4825bdaba19bff7"
   }
 }

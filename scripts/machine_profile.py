@@ -35,6 +35,13 @@ def run(command: list[str], *, cwd: Path | None = None, timeout: int = 180) -> s
         environment.update(GIT_CONFIG_COUNT=str(count + 1))
         environment[f"GIT_CONFIG_KEY_{count}"] = "core.longpaths"
         environment[f"GIT_CONFIG_VALUE_{count}"] = "true"
+    if command[1:4] == ["-m", "pip", "install"]:
+        # Keep packaged Markdown byte-identical to the pinned Git blobs even
+        # when the user's normal working trees use CRLF. Only this child inherits it.
+        count = int(environment.get("GIT_CONFIG_COUNT", "0"))
+        environment["GIT_CONFIG_COUNT"] = str(count + 1)
+        environment[f"GIT_CONFIG_KEY_{count}"] = "core.autocrlf"
+        environment[f"GIT_CONFIG_VALUE_{count}"] = "false"
     result = subprocess.run(command, cwd=cwd, capture_output=True, text=True,
                             encoding="utf-8", errors="replace", timeout=timeout,
                             env=environment)

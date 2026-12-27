@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import importlib.util
 import json
+import os
 import subprocess
 import sys
 import sysconfig
@@ -18,9 +20,27 @@ def probe(expected: Path, research: bool) -> dict:
         raise RuntimeError("unexpected Python launcher; system fallback is forbidden")
     modules = ["ssl", "sqlite3", "ctypes", "zlib", "agent_collab_harness"]
     if research:
-        modules += ["research_hub", "playwright.sync_api", "docx", "pdfplumber", "pyzotero"]
+        site = Path(sysconfig.get_path("purelib")).resolve()
+        for name in ("research_hub", "notebooklm", "patchright", "filelock"):
+            spec = importlib.util.find_spec(name)
+            if (not site.is_relative_to(expected.resolve()) or not spec or not spec.origin
+                    or Path(spec.origin).resolve() != site / name / "__init__.py"):
+                raise RuntimeError(f"unexpected {name} import origin")
+            modules.append(name)
+        modules += ["playwright.sync_api", "docx", "pdfplumber", "pyzotero"]
     for name in modules:
         importlib.import_module(name)
+    if research:
+        if sys.version_info[:2] != (3, 12):
+            raise RuntimeError("research tools require Python 3.12")
+        launcher = executable.with_name("research-hub.exe" if sys.platform == "win32" else "research-hub")
+        if launcher.resolve() != launcher.absolute() or not launcher.is_file():
+            raise RuntimeError("missing or redirected Research Hub console launcher")
+        help_result = subprocess.run([str(launcher), "workflow", "resume", "--help"],
+                                     env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                                     capture_output=True, timeout=30)
+        if help_result.returncode or b"--parent-only" not in help_result.stdout:
+            raise RuntimeError("Research Hub console does not expose governed resume")
     # Exercise the same launcher in a grandchild, not just the current process.
     child = subprocess.run([sys.executable, "-B", "-c", "import sys; print(sys.prefix)"],
                            capture_output=True, text=True, timeout=30)
@@ -33,7 +53,8 @@ def probe(expected: Path, research: bool) -> dict:
     return {"status": "PASS", "executable": sys.executable, "prefix": sys.prefix,
             "base_prefix": sys.base_prefix, "version": sys.version.split()[0],
             "purelib": sysconfig.get_path("purelib"),
-            "imports": modules, "child_launcher": "PASS", "pip_check": "PASS"}
+            "imports": modules, "research_launcher": "PASS" if research else "NOT_CHECKED",
+            "child_launcher": "PASS", "pip_check": "PASS"}
 
 
 def main() -> int:

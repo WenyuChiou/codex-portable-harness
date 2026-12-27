@@ -65,6 +65,21 @@ clone、全新 venv 與 pip 安裝。這不等於遠端 clone、另一台實體�
 
 ## 首次安裝
 
+完整研究環境使用 Python 3.12、Research Hub 1.16.0 與 notebooklm-py 0.8.7。
+請先確認能讀取固定版本的私有 agents 來源。Windows 請使用短路徑，
+目前 CODEX_HOME 的上限為 48 個 UTF-16 碼元。從 repo 根目錄執行
+`python scripts/setup_machine.py --require-build-path` 可離線檢查路徑與既有環境。
+已安裝的研究環境會檢查 Python、虛擬環境設定、SDK 套件檔案與 CLI
+啟動器，再由該環境離線驗證匯入位置及 `research-hub workflow resume --help`。
+若只要靜態預覽，請省略 `--require-build-path`。驗收時會將三份已部署的
+工作流程說明及 ownership 紀錄逐一與固定版本的套件雜湊比對。
+
+從舊版 1.2.0 升級時，保留原本的 CODEX_HOME、相容性備份和登入狀態，
+另選全新的短路徑安裝。即使顯示版本同為 1.16.0，Git commit 不符、
+來源檔案有變動或只安裝部分套件也會停止。請先檢查差異。
+必要時切回原本的 CODEX_HOME，從原環境啟動新工作階段。
+不要直接刪掉舊備份或覆蓋有衝突的環境。
+
 先準備 Git、Python 3.12（含 venv/pip）、Node.js/npm、Google Chrome，以及
 已登入且能執行原生 sandbox 的 Codex CLI。私有來源需要既有的 GitHub Git
 存取權。安裝器不會索取或把 GitHub token 寫進 repo。
@@ -110,7 +125,7 @@ manifest 下載，驗證 SHA-512 後放入 `CODEX_HOME/tools/agy`。該工具採
 | machine-setup/installation.json | 本機工具路徑與未完成步驟 |
 | machine-setup/activate.ps1、activate.sh | 本機 PATH 與研究環境設定；不修改全域模型或 registry |
 | machine-setup/research-hub-config.json、research-vault | 新機專用設定與空白研究根目錄 |
-| machine-setup/compatibility | NotebookLM 原始檔與補丁雜湊 |
+| machine-setup/compatibility | 舊版 NotebookLM 備份，SDK 模式不改寫 |
 | machine-setup/acl-backups | Windows 權限修復前的原始 ACL |
 | machine-setup/agent-smoke | 每次原生派遣的隔離 fixture、結果與驗收證據 |
 
@@ -215,9 +230,10 @@ Python 重裝或搬動後必須重新檢查。
    `agy --sandbox --mode plan --print 'Reply exactly AGY_READY. No tools.' --output-format json`
    驗證當次 authenticated canary；必須看到 SUCCESS 與指定回覆。
 2. 載入 activate.ps1 後執行
-   `research-hub notebooklm login --auto-detect --wait-timeout 300`，在瀏覽器完成登入。
-   離線補丁支援 Windows 系統 Chrome、多分頁與 Google-owned
-   `notebook.google.com` redirect，保留精確 HTTPS hostname 和 signed-in cookie gate。
+   `research-hub notebooklm login --wait-timeout 300`，在瀏覽器完成登入。
+   請先確認願意讓 SDK 自動儲存登入狀態，再執行登入指令。
+   SDK 開啟可見的瀏覽器，登入後可直接儲存，不會等待 Enter 或外部訊號。
+   `--auto-detect` 僅保留相容性。`--wait-file` 會在開啟瀏覽器前遭拒。
    不要只憑「看見首頁」就宣布成功；必須由工具保存後執行 NotebookLM 的唯讀
    health/server probe，確認 server 接受此次 session：
 
@@ -239,10 +255,9 @@ Antigravity 的可重跑 canary（模型呼叫）也可以使用：
 未明確傳入 `--network` 與指定服務時，不呼叫 provider，回傳 NOT_CHECKED。
 驗證只輸出狀態，不輸出 notebook 內容、授權資料或 provider 錯誤原文。
 
-NotebookLM 補丁只接受指定 upstream SHA-256，保留原始檔並記錄 patched hash；
-重跑已知補丁為 no-op，未知修改/新版 upstream 一律停止，不做模糊字串套用。
-Chrome 缺失時需安裝 Chrome 或自行驗證 Playwright browser runtime；套件成功
-匯入並不代表瀏覽器已能啟動。Research Hub 升級後必須重驗補丁與登入。
+SDK 模式依 profile 核對 Git 來源、安裝版本、CLI 入口、工作流程檔案及
+NotebookLM 介面檔的 SHA-256，不修改上游檔案。套件匯入成功仍須另行驗證
+瀏覽器能否啟動。研究工具升級後須重新確認來源與登入狀態。
 
 參考：[OpenAI Windows sandbox](https://learn.chatgpt.com/docs/windows/windows-sandbox)、
 [CLI sandbox options](https://learn.chatgpt.com/docs/cli/reference)、
