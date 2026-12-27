@@ -1,6 +1,6 @@
 # Primary work and bounded quality escalation
 
-The canonical model and effort values live in `policies/model-routing.json`.
+The routing policy assigns roles. Current host capabilities constrain model and effort.
 `primary_preference` inherits the actual Codex session model. It never pins a
 model or rewrites host configuration.
 
@@ -19,12 +19,12 @@ For example, grouping by a supplied priority field is mechanical; deciding that
 priority is not. A small coherent organization task stays local.
 
 ```text
-python scripts/route_execution.py select --mode plan --task-class mechanical --task-effect read-only --available-model <available-mechanical-model>
+python scripts/route_execution.py select --mode plan --task-class mechanical --task-effect read-only --host-roster HOST.json --parent-model MODEL --parent-effort EFFORT
 ```
 
 Read-only mechanical work selects `portable-mechanical-readonly`, which has a
 native read-only sandbox. Escalated read-only exploration selects the dedicated
-`portable-quality-explorer` role, pinned to the policy's quality model and a
+`portable-quality-explorer` role with a
 read-only sandbox. The host must also copy
 `task_effect` and `read_only_required` into the focused packet and enforce
 response-only output with no writable paths or mutating tools. Routing metadata
@@ -35,19 +35,72 @@ retain their old write classification. Implementation cannot be relabeled read-o
 to bypass Plan; conflicting classes/effects require reclassification. Permission,
 model availability, checkpoint and experimental-only guards remain unchanged.
 
-Daily routing is enabled by user preference. The policy explicitly sets
-`economical_routing_require_attestation` to false, so missing benchmark evidence
-does not block daily delegation. This is not measured proof of savings or quality.
-Setting it to true restores strict evidence admission; older policies missing the
-field retain that requirement. Disabling rollout retains primary execution.
-Returned `attestation_valid` reports actual evidence validity independently.
-`--experimental` remains evaluation-only even when daily routing is enabled.
+### Host input and selection
 
-Call the router with task class and actual available models. No per-task user
-model selection is required. A selected model unavailable on the host requires
-an explicit parent decision, not silent substitution or repeated failing attempts.
-Model changes apply to separate bounded children, not in-place switching of the
-main conversation or a running child. Reuse the checkpoint and accepted evidence.
+At each child boundary, the trusted caller supplies the current native model/effort
+listing and effective capabilities of the exact available roles via
+`--host-roster HOST.json`, plus `--parent-model` and `--parent-effort`.
+A minimal schematic example follows. Replace the placeholders with actual host data.
+
+```json
+{
+  "models": {"MODEL": ["EFFORT"]},
+  "roles": {
+    "portable-explorer": {"read_only": true, "supports": {"MODEL": ["EFFORT"]}}
+  }
+}
+```
+
+Populate `supports` only with verified combinations for that role, including any
+host pins. Omit unknown roles. A read-only task requires verified read-only
+enforcement. A false flag does not grant a write. The caller owns freshness and
+provenance. This offline selector cannot authenticate an inventory or launch agents.
+`--available-model` remains an optional additional filter. IDs alone do not establish
+role support. Missing support, ambiguous data or unsupported effort returns
+`parent_decides`.
+
+### CLI and Python migration
+
+Each scalar option is accepted once, including `--escalation-reason`,
+`--attestation`, `--host-id` and each `--current-*-sha256` fingerprint.
+A repeat in either order, even with the same value or `--option=value` syntax,
+exits 2 before input files are read. No routing JSON is emitted. Only
+`--available-model` and `--evidence-ref` accumulate values. Boolean switches
+remain idempotent. Use one positional class or `select --task-class CLASS`.
+
+Legacy clients supplying only IDs must add a fresh role roster and the
+actual parent pair. For direct Python callers the corresponding keyword
+arguments are `host_roster`, `parent_model` and `parent_effort`. Pass
+`requested_model` or `requested_effort` only for explicit user choices.
+Remove `promotion_attestation`, `promotion_environment`, `promotion_suite_hash`
+and `candidate_deployed` from calls to `route_execution`. Those keywords now
+raise `TypeError`. The result omits `promotion_status`. Check admission
+separately through `model_promotion` and never infer it from a daily decision.
+
+A visible role name, reviewer instructions or a list of supported model IDs
+cannot establish that the role accepts an override or enforces read-only
+execution. Exclude unverified bindings. Missing reviewer support leaves the
+independent review outstanding, even when the parent uses the requested model.
+
+The active model and effort are inherited exactly. Pass `--requested-model` or
+`--requested-effort` only for an explicit user choice for that child. Omitted
+fields still inherit. Never rank versions or infer which model is stronger.
+An evidence-backed escalation changes role eligibility, with no automatic
+model change. When the parent already has the selected pair, it handles the
+escalation directly except for independent review. Review always needs a separate
+read-only `code-reviewer` context. Missing reviewer support leaves review pending.
+
+Strict proof applies to ordinary daily routes only. Use `--require-attestation`
+(or `require_attestation=True`) for a stricter daily project rule. This
+switch does not gate review or explicit quality escalation. For a project
+requiring proof for every child, the host must enforce that separate gate
+before dispatch, including for reviews and escalations. Without the required
+evidence, leave the action pending.
+There is no flag to relax a strict policy. In strict mode the existing fingerprints, freshness,
+quality and usage checks also require an exact `selection` object with
+`task_class`, `role`, `model` and `effort`. Old unbound evidence cannot qualify.
+`--experimental` is evaluation-only. A successful CLI exit only means a decision
+was printed. Dispatch requires `action=dispatch` and independent host gates.
 
 Apply this allocation throughout a single task, including during and after Plan.
 For each future write subtask, the plan records its provisional class, effect,
@@ -59,7 +112,7 @@ Intended assignments do not establish dispatch readiness. Missing inputs or an
 escalation's future evidence remain pending until they actually exist.
 
 When execution begins or a task resumes in a new session, reselect the model and
-effort against current policy, availability, permissions and local attestation.
+effort against current policy, availability, permissions and any required proof.
 Do not re-run accepted work with unchanged relevant inputs or switch a running
 child midway. Re-evaluate only affected task boundaries when scope, difficulty,
 dependencies or model availability change. Straightforward mechanical steps remain eligible for their route even
@@ -69,9 +122,9 @@ on the wrong task class. The parent integrates and accepts the result.
 
 ## Candidate role promotion
 
-Baseline daily roles remain active without promotion evidence. Candidate roles
-defined in the same policy are **not** active merely because a newer model exists.
-On each host, run `python scripts/benchmark_role_promotion.py --task-class CLASS`
+Pinned baseline and candidate IDs under `role_promotion` belong to the
+separate admission experiment. They never supply a daily route. Explicitly
+authorized evaluations use `scripts/benchmark_role_promotion.py --task-class CLASS`
 for `mechanical`, `exploration`, or `implementation`. Each role uses eight paired
 measurements per role, randomized within-pair order, two excluded warmups,
 identical service tier and byte-identical fixture starts. Mechanical and
@@ -95,11 +148,8 @@ Git checkout on a CRLF host does not invalidate equivalent benchmark code;
 substantive source changes still invalidate it. Copying CODEX_HOME alone does not
 transfer admission. Bootstrap
 then deploys only the admitted candidate agent definitions and revokes exact,
-unchanged, manifest-owned candidate files when admission expires. The router requires
-that exact deployment plus current model availability. Missing, expired or
-mismatched evidence, unsupported models, or undeployed roles retain the baseline;
-permission refusal still blocks execution. `doctor --diff` reports deployment
-drift and promotion admission. Raw JSON events, host ID and attestations stay
+unchanged, manifest-owned candidate files when admission expires. Deployment and evidence are checked separately by `doctor --diff`.
+Neither can change an existing daily selection. Raw JSON events, host ID and attestations stay
 under the local Codex home; never commit them. The benchmark does not change the
 primary model, service tier or approval policy. A newer candidate requires its
 own policy update and a fresh per-host eight-pair evaluation.
@@ -145,7 +195,7 @@ still takes precedence. Governance/security ownership and final judgment remain
 with the parent; advice can use a scoped review task.
 
 ```text
-python scripts/route_execution.py select --task-class review --parent-model <actual-parent> --escalation-reason high_risk_review --evidence-ref <stable-diff-reference> --available-model <available-escalation-model>
+python scripts/route_execution.py select --task-class review --parent-model <actual-parent> --escalation-reason high_risk_review --evidence-ref <stable-diff-reference> --host-roster HOST.json --parent-effort EFFORT
 ```
 
 For computer use, also pass `--computer-use-available` only after checking the
@@ -170,7 +220,5 @@ and the focused packet, or a bounded positive history count. Full-history forks
 inherit the parent and cannot apply those overrides.
 Resume the primary workflow after delivery. Reuse accepted
 evidence when its inputs remain unchanged; do not launch redundant agents or
-re-read whole histories merely to populate a packet. The managed agent TOMLs
-mirror the policy's model and effort defaults so native agents remain usable;
-doctor checks that they agree. Do not duplicate routing values in prose or
-unrelated host configuration.
+re-read whole histories merely to populate a packet. Daily agent templates leave model and effort unset.
+The doctor checks for stale pins, role drift and missing read-only constraints.

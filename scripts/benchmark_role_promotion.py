@@ -404,7 +404,8 @@ def run_benchmark(home: Path, task_class: str, *, seed: int, executable: str = "
     environment = model_promotion.current_environment(home, executable=executable)
     if environment is None:
         raise RuntimeError("Codex version, service tier, or host identity unavailable")
-    baseline, candidate = policy["routes"][task_class], policy["role_promotion"]["candidates"][task_class]
+    baseline = policy["role_promotion"]["baselines"][task_class]
+    candidate = policy["role_promotion"]["candidates"][task_class]
     prices = policy["role_promotion"]["api_usd_per_million_tokens"]
     source_before, status_before = _source_fingerprint(REPO_ROOT), _status(REPO_ROOT)
     output = home / "experiments" / "model-role-promotion" / f"{task_class}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}.json"

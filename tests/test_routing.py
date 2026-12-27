@@ -4,6 +4,7 @@ import json
 import math
 import subprocess
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,12 +15,32 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import route_execution  # noqa: E402
 import doctor  # noqa: E402
 from common import load_json  # noqa: E402
+from test_host_routing import roster  # noqa: E402
 
 AVAILABLE = ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"]
 NOW = datetime(2026, 9, 4, 12, tzinfo=timezone.utc)
 HOST = "1" * 64
 SUITE = "2" * 64
 RUNTIME = "3" * 64
+
+
+# These historical IDs are only fixture inputs. Daily policy has no pinned models.
+FIXTURES = dict(zip(("mechanical", "exploration", "implementation"), AVAILABLE))
+HOST_ROSTER = roster({k: ["low", "medium", "high"] for k in [*AVAILABLE, "gpt-6-astra"]})
+
+
+def fixture_route(category, **kwargs):
+    kwargs.setdefault("host_roster", HOST_ROSTER)
+    kwargs.setdefault("parent_model", FIXTURES.get(category))
+    kwargs.setdefault("parent_effort", "low" if category == "mechanical" else "medium")
+    return route_execution.route_execution(category, **kwargs)
+
+
+def binding(category="mechanical"):
+    return {"task_class": category, "model": FIXTURES[category],
+            "role": {"mechanical": "portable-mechanical", "exploration": "portable-explorer",
+                     "implementation": "portable-worker"}[category],
+            "effort": "low" if category == "mechanical" else "medium"}
 
 
 def enabled_policy():
@@ -37,6 +58,7 @@ def attestation(policy=None, **changes):
         "routing_policy_sha256": route_execution.canonical_policy_sha256(policy),
         "suite_sha256": SUITE,
         "runtime_sha256": RUNTIME,
+        "selection": binding(),
         "paired_runs": 8,
         "quality_checks": [
             {"id": f"quality-{index}", "passed": True} for index in range(8)
@@ -52,10 +74,10 @@ def attestation(policy=None, **changes):
 def routed(category="mechanical", *, policy=None, evidence=None, **changes):
     policy = policy or enabled_policy()
     available = changes.pop("available_models", AVAILABLE)
-    return route_execution.route_execution(
+    return fixture_route(
         category,
         policy=policy,
-        attestation=evidence or attestation(policy),
+        attestation=evidence or attestation(policy, selection=binding(category)),
         host_id=HOST,
         current_policy_sha256=route_execution.canonical_policy_sha256(policy),
         current_suite_sha256=SUITE,
@@ -67,15 +89,26 @@ def routed(category="mechanical", *, policy=None, evidence=None, **changes):
 
 
 class RoutingTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "host.json"
+        self.path.write_text(json.dumps(HOST_ROSTER), encoding="utf-8")
+
+    def host_args(self, model, effort="low"):
+        return ["--host-roster", str(self.path), "--parent-model", model, "--parent-effort", effort]
+
     def escalated(self, category="exploration", **changes):
         args = {
             "parent_model": "gpt-5.6-sol",
+            "parent_effort": "high",
+            "requested_model": "gpt-6-astra",
             "escalation_reason": "research_methodology",
             "evidence_refs": ["decision-record:metric-ambiguity"],
             "available_models": ["gpt-5.6-sol", "gpt-6-astra"],
         }
         args.update(changes)
-        return route_execution.route_execution(category, **args)
+        return fixture_route(category, **args)
 
     def test_primary_preference_does_not_change_current_parent(self):
         policy = load_json(ROOT / "policies" / "model-routing.json")
@@ -142,14 +175,15 @@ class RoutingTests(unittest.TestCase):
     def test_quality_escalation_cli(self):
         result = subprocess.run([
             sys.executable, str(ROOT / "scripts" / "route_execution.py"),
-            "select", "--task-class", "exploration", "--parent-model", "gpt-5.6-sol",
+            "select", "--task-class", "exploration", *self.host_args("gpt-5.6-sol", "high"),
+            "--requested-model", "gpt-6-astra",
             "--escalation-reason", "complex_computer_use", "--evidence-ref", "task:visual-layout",
             "--computer-use-available", "--available-model", "gpt-6-astra",
         ], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["action"], "dispatch")
 
-    def test_canonical_model_map_and_stable_dispatch(self):
+    def test_role_map_and_inherited_dispatch(self):
         expected = {
             "mechanical": ("gpt-5.6-luna", "low", "portable-mechanical"),
             "exploration": ("gpt-5.6-terra", "medium", "portable-explorer"),
@@ -172,7 +206,7 @@ class RoutingTests(unittest.TestCase):
 
     def test_missing_proof_routes_direct_to_parent_when_rollout_enabled(self):
         policy = enabled_policy()
-        result = route_execution.route_execution(
+        result = fixture_route(
             "mechanical", policy=policy, available_models=AVAILABLE
         )
         self.assertEqual(result["action"], "parent")
@@ -181,7 +215,7 @@ class RoutingTests(unittest.TestCase):
     def test_daily_routes_dispatch_without_benchmark_admission(self):
         for category, model in zip(("mechanical", "exploration", "implementation"), AVAILABLE):
             with self.subTest(category=category):
-                result = route_execution.route_execution(category, available_models=AVAILABLE)
+                result = fixture_route(category, available_models=AVAILABLE)
                 self.assertEqual((result["action"], result["model"]), ("dispatch", model))
                 self.assertFalse(result["attestation_valid"])
                 self.assertTrue(result["routing_only_not_execution_authorization"])
@@ -189,17 +223,17 @@ class RoutingTests(unittest.TestCase):
 
     def test_daily_routing_preserves_scope_and_availability_guards(self):
         for category in ("mechanical", "implementation"):
-            self.assertEqual(route_execution.route_execution(
+            self.assertEqual(fixture_route(
                 category, mode="plan", available_models=AVAILABLE)["action"], "plan_only")
-        self.assertEqual(route_execution.route_execution(
+        self.assertEqual(fixture_route(
             "exploration", mode="plan", available_models=AVAILABLE)["action"], "dispatch")
-        self.assertEqual(route_execution.route_execution(
+        self.assertEqual(fixture_route(
             "exploration", permission_denied=True, available_models=AVAILABLE)["action"], "blocked")
-        self.assertEqual(route_execution.route_execution(
+        self.assertEqual(fixture_route(
             "exploration", available_models=["gpt-5.6-sol"])["action"], "parent_decides")
 
     def test_daily_preference_does_not_validate_bad_benchmark_evidence(self):
-        result = route_execution.route_execution(
+        result = fixture_route(
             "mechanical", available_models=AVAILABLE, attestation={"paired_runs": 0})
         self.assertEqual(result["action"], "dispatch")
         self.assertFalse(result["attestation_valid"])
@@ -211,18 +245,18 @@ class RoutingTests(unittest.TestCase):
                 del policy["economical_routing_require_attestation"]
             else:
                 policy["economical_routing_require_attestation"] = setting
-            self.assertEqual(route_execution.route_execution(
+            self.assertEqual(fixture_route(
                 "mechanical", policy=policy, available_models=AVAILABLE)["action"], "parent")
         policy = load_json(ROOT / "policies" / "model-routing.json")
         policy["economical_routing_default_enabled"] = "true"
-        self.assertEqual(route_execution.route_execution(
+        self.assertEqual(fixture_route(
             "mechanical", policy=policy, available_models=AVAILABLE)["action"], "parent")
 
     def test_daily_cli_dispatches_without_experimental_or_attestation_flags(self):
         for category, model in zip(("mechanical", "exploration", "implementation"), AVAILABLE):
             result = subprocess.run([
                 sys.executable, str(ROOT / "scripts" / "route_execution.py"),
-                "select", "--task-class", category, "--available-model", model,
+                "select", "--task-class", category, "--available-model", model, *self.host_args(model),
             ], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             payload = json.loads(result.stdout)
@@ -230,7 +264,7 @@ class RoutingTests(unittest.TestCase):
             self.assertFalse(payload["attestation_valid"])
 
     def test_experimental_is_evaluation_only_without_proof(self):
-        result = route_execution.route_execution(
+        result = fixture_route(
             "mechanical", experimental=True, available_models=AVAILABLE
         )
         self.assertEqual(result["action"], "evaluation_only")
@@ -242,7 +276,7 @@ class RoutingTests(unittest.TestCase):
 
     def test_plan_allows_explicit_read_only_mechanical_organization(self):
         for mode in ("plan", "default"):
-            result = route_execution.route_execution(
+            result = fixture_route(
                 "mechanical", mode=mode, task_effect="read-only", available_models=AVAILABLE)
             self.assertEqual((result["action"], result["model"], result["role"]),
                              ("dispatch", "gpt-5.6-luna", "portable-mechanical-readonly"))
@@ -251,12 +285,12 @@ class RoutingTests(unittest.TestCase):
 
     def test_plan_blocks_mutating_effects_even_if_class_sounds_read_only(self):
         for category in ("mechanical", "exploration", "review", "trivial"):
-            result = route_execution.route_execution(
+            result = fixture_route(
                 category, mode="plan", task_effect="write", available_models=AVAILABLE)
             self.assertEqual(result["action"], "plan_only")
-        self.assertEqual(route_execution.route_execution(
+        self.assertEqual(fixture_route(
             "mechanical", mode="plan", available_models=AVAILABLE)["action"], "plan_only")
-        self.assertEqual(route_execution.route_execution(
+        self.assertEqual(fixture_route(
             "implementation", mode="plan", task_effect="read-only",
             available_models=AVAILABLE)["action"], "plan_only")
 
@@ -264,25 +298,25 @@ class RoutingTests(unittest.TestCase):
         for category, effect in (("exploration", "write"), ("review", "write"),
                                  ("implementation", "read-only"), ("mechanical", "readonly"),
                                  ("mechanical", False)):
-            self.assertEqual(route_execution.route_execution(
+            self.assertEqual(fixture_route(
                 category, task_effect=effect, available_models=AVAILABLE)["action"], "parent_decides")
 
     def test_read_only_plan_mechanical_keeps_other_gates(self):
         args = dict(mode="plan", task_effect="read-only", available_models=AVAILABLE)
-        self.assertEqual(route_execution.route_execution(
+        self.assertEqual(fixture_route(
             "mechanical", permission_denied=True, **args)["action"], "blocked")
-        self.assertEqual(route_execution.route_execution(
+        self.assertEqual(fixture_route(
             "mechanical", experimental=True, **args)["action"], "evaluation_only")
-        self.assertEqual(route_execution.route_execution(
+        self.assertEqual(fixture_route(
             "mechanical", policy=enabled_policy(), **args)["action"], "parent")
         args["available_models"] = ["gpt-5.6-sol"]
-        self.assertEqual(route_execution.route_execution("mechanical", **args)["action"], "parent_decides")
+        self.assertEqual(fixture_route("mechanical", **args)["action"], "parent_decides")
 
     def test_plan_read_only_mechanical_cli(self):
         result = subprocess.run([
             sys.executable, str(ROOT / "scripts" / "route_execution.py"), "select",
             "--mode", "plan", "--task-class", "mechanical", "--task-effect", "read-only",
-            "--available-model", "gpt-5.6-luna",
+            "--available-model", "gpt-5.6-luna", *self.host_args("gpt-5.6-luna"),
         ], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads(result.stdout)
@@ -317,12 +351,12 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(result["action"], "parent_decides")
         self.assertEqual(result["available"], ["gpt-5.6-luna"])
 
-    def test_sensitive_and_reviewer_work_inherits_parent(self):
+    def test_sensitive_work_stays_with_parent_and_reviewer_preference_is_inherited(self):
         policy = load_json(ROOT / "policies" / "model-routing.json")
         self.assertEqual(policy["independent_reviewer"], "inherit-parent")
-        for category in ("trivial", "governance", "security", "review"):
+        for category in ("trivial", "governance", "security"):
             self.assertEqual(
-                route_execution.route_execution(category, experimental=True)["action"],
+                fixture_route(category, experimental=True)["action"],
                 "parent",
             )
 
@@ -340,6 +374,7 @@ class RoutingTests(unittest.TestCase):
                     attestation(policy, **change),
                     policy,
                     host_id=HOST,
+                    selection=binding(),
                     current_policy_sha256=route_execution.canonical_policy_sha256(
                         policy
                     ),
@@ -361,6 +396,7 @@ class RoutingTests(unittest.TestCase):
                     attestation(policy, issued_at=issued),
                     policy,
                     host_id=HOST,
+                    selection=binding(),
                     current_policy_sha256=route_execution.canonical_policy_sha256(
                         policy
                     ),
@@ -370,9 +406,20 @@ class RoutingTests(unittest.TestCase):
                 )
             )
 
+    def test_stale_daily_proof_cannot_dispatch_strict_route(self):
+        old = attestation(issued_at="2026-01-01T00:00:00Z")
+        self.assertEqual(routed(evidence=old)["action"], "parent")
+
+    def test_strict_proof_cannot_follow_a_different_requested_model(self):
+        result = routed(requested_model="gpt-6-astra", requested_effort="high",
+                        available_models=["gpt-6-astra"])
+        self.assertEqual(result["action"], "parent_decides")
+        self.assertIn("proof", result["reason"])
+
     def test_attestation_rejects_bad_checks_thresholds_and_bool_numeric(self):
         policy = enabled_policy()
         cases = [
+            {"selection": binding("implementation")},
             {"paired_runs": 7},
             {"paired_runs": True},
             {"quality_checks": [{"id": str(i), "passed": True} for i in range(7)]},
@@ -432,6 +479,7 @@ class RoutingTests(unittest.TestCase):
                     sys.executable,
                     str(ROOT / "scripts" / "route_execution.py"),
                     *args,
+                    *self.host_args(model),
                     "--experimental",
                     "--available-model",
                     model,

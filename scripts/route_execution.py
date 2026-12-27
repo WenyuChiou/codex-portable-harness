@@ -9,8 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from common import REPO_ROOT, active_codex_home, load_json
-import model_promotion
+from common import REPO_ROOT
 
 POLICY_PATH = REPO_ROOT / "policies" / "model-routing.json"
 HASH = re.compile(r"^[a-f0-9]{64}$")
@@ -20,6 +19,7 @@ ATTESTATION_FIELDS = {
     "routing_policy_sha256",
     "suite_sha256",
     "runtime_sha256",
+    "selection",
     "paired_runs",
     "quality_checks",
     "cost_improvement_percent",
@@ -70,9 +70,12 @@ def valid_attestation(
     current_policy_sha256: str | None,
     current_suite_sha256: str | None,
     current_runtime_sha256: str | None,
+    selection: dict[str, str] | None = None,
     now: datetime | None = None,
 ) -> bool:
     if not isinstance(value, dict) or set(value) != ATTESTATION_FIELDS:
+        return False
+    if not selection or value["selection"] != selection:
         return False
     fingerprints = (current_policy_sha256, current_suite_sha256, current_runtime_sha256)
     if (
@@ -134,6 +137,52 @@ def valid_attestation(
     )
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key in host input")
+        result[key] = value
+    return result
+
+
+def _read_input(path: Path) -> dict:
+    data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_object)
+    if not isinstance(data, dict):
+        raise ValueError("expected a JSON object")
+    return data
+
+
+def _supported(models, model, effort):
+    if not isinstance(models, dict):
+        return False
+    efforts = models.get(model)
+    return (isinstance(efforts, list) and effort in efforts
+            and all(isinstance(e, str) and e.strip() == e and e for e in efforts)
+            and len(efforts) == len(set(efforts)))
+
+
+def _resolve(roster, role, read_only, available, model, effort):
+    """Intersect host model support and effective role constraints, never rank IDs."""
+    if not isinstance(roster, dict) or set(roster) != {"models", "roles"}:
+        return "current host model and role capabilities required"
+    roles = roster["roles"]
+    binding = roles.get(role) if isinstance(roles, dict) else None
+    if not isinstance(binding, dict) or set(binding) != {"read_only", "supports"}:
+        return "required host role is missing or invalid"
+    if binding["read_only"] is not read_only:
+        return "host role does not match the task effect"
+    if any(not isinstance(x, str) or not x or x.strip() != x for x in (model, effort)):
+        return "exact parent or requested model and effort required, no inferred selection"
+    if available and model not in available:
+        return "model excluded by current availability"
+    if not _supported(roster["models"], model, effort):
+        return "host does not advertise the selected model and effort"
+    if not _supported(binding["supports"], model, effort):
+        return "role cannot use the selected model and effort, no automatic substitution"
+    return None
+
+
 def route_execution(
     category: str,
     *,
@@ -147,18 +196,18 @@ def route_execution(
     evidence_refs: Iterable[str] = (),
     computer_use_available: bool = False,
     host_id: str | None = None,
-    attestation: dict[str, Any] | None = None,
+    attestation: dict[str, Any] | Path | None = None,
     current_policy_sha256: str | None = None,
     current_suite_sha256: str | None = None,
     current_runtime_sha256: str | None = None,
-    promotion_attestation: dict[str, Any] | None = None,
-    promotion_environment: dict[str, str] | None = None,
-    promotion_suite_hash: str | None = None,
-    candidate_deployed: bool = False,
+    host_roster: dict[str, Any] | Path | None = None,
+    parent_effort: str | None = None,
+    requested_model: str | None = None,
+    requested_effort: str | None = None,
+    require_attestation: bool = False,
     policy: dict[str, Any] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    policy = policy or load_json(POLICY_PATH)
     available = sorted(set(available_models))
     # Preserve legacy callers: mechanical/implementation may write unless a
     # mechanical task is explicitly scoped to read-only output.
@@ -174,6 +223,8 @@ def route_execution(
         "available": available,
         "task_effect": effect,
         "read_only_required": effect == "read-only",
+        "routing_only_not_execution_authorization": True,
+        "independent_context_required": category == "review",
     }
     if permission_denied:
         return {
@@ -181,6 +232,13 @@ def route_execution(
             "action": "blocked",
             "reason": "permission denied; model fallback and parent bypass are prohibited",
         }
+    if not isinstance(mode, str) or mode.lower() not in {"plan", "default", "execute"}:
+        return {**direct, "action": "parent_decides", "reason": "unknown execution mode"}
+    if policy is None:
+        try:
+            policy = _read_input(POLICY_PATH)
+        except (ValueError, OSError):
+            return {**direct, "action": "parent_decides", "reason": "unreadable routing policy"}
     if task_effect not in (None, "read-only", "write"):
         return {**direct, "action": "parent_decides", "reason": "task effect must be read-only or write"}
     if mode.lower() == "plan" and (effect == "write" or category == "implementation"):
@@ -197,18 +255,25 @@ def route_execution(
         category == "implementation" and effect == "read-only"
     ):
         return {**direct, "action": "parent_decides", "reason": "task class conflicts with its effect; reclassify the bounded task"}
+    if category in {"trivial", "governance", "security"}:
+        return {**direct, "action": "parent", "reason": f"{category} ownership remains with parent"}
+    if category not in {"mechanical", "exploration", "implementation", "review"}:
+        return {**direct, "action": "parent_decides", "reason": "unknown task class"}
+    if policy.get("schema_version") != 2:
+        return {**direct, "action": "parent_decides", "reason": "host routing policy v2 required"}
+
+    if category in policy.get("direct_categories", ()):
+        if category == "review":
+            return {**direct, "action": "parent_decides", "reason": "independent reviewer required"}
+        return {**direct, "action": "parent", "reason": "direct category"}
+    escalation = policy.get("quality_escalation", {})
+    evidence = list(evidence_refs)
     if escalation_reason is not None:
-        # Quality escalation is an explicit routing preference, not evidence of
-        # economical rollout, model superiority, or permission to execute.
-        escalation = policy.get("quality_escalation", {})
-        evidence = list(evidence_refs)
-        if category in {"trivial", "governance", "security"}:
-            return {**direct, "action": "parent", "reason": f"{category} ownership remains with the parent; use a bounded review task for independent advice"}
         allowed = escalation.get("reasons", {}).get(escalation_reason, ())
         missing = None
         if escalation.get("enabled") is not True:
             missing = "quality escalation is not enabled"
-        elif category not in allowed:
+        elif not isinstance(allowed, list) or category not in allowed:
             missing = "escalation reason does not permit this task class"
         elif not isinstance(parent_model, str) or not parent_model.strip():
             missing = "quality escalation requires the actual parent model"
@@ -218,108 +283,90 @@ def route_execution(
             missing = "computer-use tools and the intended surface must be available to the child"
         if missing:
             return {**direct, "action": "parent_decides", "reason": missing}
-        if parent_model == escalation["model"] and category != "review":
-            return {**direct, "action": "parent", "reason": "parent already uses the escalation model; independent review may still use another context"}
-        if escalation["model"] not in available:
-            return {**direct, "action": "parent_decides", "reason": f"required model {escalation['model']} is unavailable; no silent fallback"}
-        return {
-            **direct,
-            "model": escalation["model"],
-            "effort": escalation["effort"],
-            "role": (
-                escalation["review_role"] if category == "review"
-                else escalation["exploration_role"] if category == "exploration"
-                else escalation["role"]
-            ),
-            "action": "evaluation_only" if experimental else "dispatch",
-            "reason": "explicit bounded quality escalation; host permissions and checkpoint gates still apply",
-            "escalation_reason": escalation_reason,
-            "evidence_refs": evidence,
-            "routing_only_not_execution_authorization": True,
-        }
-    if category in policy["direct_categories"] or category not in policy["routes"]:
-        return {
-            **direct,
-            "action": "parent",
-            "reason": f"{category} work remains with the parent",
-        }
-    proof = valid_attestation(
-        attestation,
-        policy,
-        host_id=host_id,
-        current_policy_sha256=current_policy_sha256,
-        current_suite_sha256=current_suite_sha256,
-        current_runtime_sha256=current_runtime_sha256,
-        now=now,
-    )
-    # Only explicit False enables preference-based dispatch without benchmark
-    # admission. Older policies retain their proof requirement by default.
-    require_proof = policy.get("economical_routing_require_attestation", True) is not False
-    rollout_enabled = policy["economical_routing_default_enabled"] is True
-    if not experimental and (not rollout_enabled or (require_proof and not proof)):
-        reason = (
-            "stable economical routing rollout is disabled"
-            if not rollout_enabled
-            else "valid current host-local benchmark proof is missing"
-        )
-        return {**direct, "action": "parent", "reason": reason}
-    selected = policy["routes"][category]
-    try:
-        promotion_ok, promotion_reason = model_promotion.valid_attestation(
-            promotion_attestation, policy, category, promotion_environment,
-            now=now, suite_hash=promotion_suite_hash,
-        )
-    except (OSError, KeyError, TypeError, ValueError):
-        promotion_ok, promotion_reason = False, "promotion policy or suite is invalid"
-    candidate = policy.get("role_promotion", {}).get("candidates", {}).get(category)
-    promoted = bool(
-        promotion_ok and candidate_deployed and isinstance(candidate, dict)
-        and candidate.get("model") in available
-    )
-    if promoted:
-        selected = candidate
-        promotion_reason = "accepted host-local candidate and managed agent are available"
-    elif promotion_ok and not candidate_deployed:
-        promotion_reason = "candidate accepted but managed agent is not deployed; baseline retained"
-    elif promotion_ok:
-        promotion_reason = "candidate accepted but model is unavailable; baseline retained"
-    if selected["model"] not in available:
-        return {
-            **direct,
-            "action": "parent_decides",
-            "reason": f"required model {selected['model']} is unavailable; no silent fallback",
-            "promotion_status": promotion_reason,
-        }
-    action = "evaluation_only" if experimental else "dispatch"
-    if experimental:
-        reason = "explicit experimental evaluation only"
-    elif require_proof:
-        reason = "enabled rollout with validated current host-local benchmark proof"
+    daily = category != "review" and escalation_reason is None
+    if category == "review":
+        role = escalation.get("review_role")
+        if role != "code-reviewer" or policy.get("independent_reviewer") != "inherit-parent":
+            return {**direct, "action": "parent_decides", "reason": "independent reviewer required"}
+    elif escalation_reason is not None:
+        role = escalation.get("exploration_role" if category == "exploration" else "role")
     else:
-        reason = "automatic task-class routing per configured preference; benchmark admission is not required"
-    routed_role = selected.get("read_only_role") if effect == "read-only" and category == "mechanical" else selected["role"]
-    if not isinstance(routed_role, str) or not routed_role:
-        return {**direct, "action": "parent_decides", "reason": "read-only mechanical role is not configured"}
+        route = policy.get("routes", {}).get(category, {})
+        role = route.get("read_only_role" if category == "mechanical" and effect == "read-only" else "role")
+    if not isinstance(role, str) or not role.strip():
+        return {**direct, "action": "parent_decides", "reason": "missing policy role"}
+
+    strict = require_attestation is not False or policy.get("economical_routing_require_attestation") is not False
+    explicit = requested_model is not None or requested_effort is not None
+    unavailable = "parent_decides" if explicit else "parent"
+    if daily and not experimental and policy.get("economical_routing_default_enabled") is not True:
+        return {**direct, "action": unavailable, "reason": "daily rollout disabled"}
+    model = parent_model if requested_model is None else requested_model
+    effort = parent_effort if requested_effort is None else requested_effort
+    selection = {"task_class": category, "role": role, "model": model, "effort": effort}
+    proof = False
+    if daily:
+        if isinstance(attestation, Path):
+            try:
+                attestation = _read_input(attestation)
+            except (ValueError, OSError):
+                return {**direct, "action": "parent_decides", "reason": "unreadable attestation"}
+        proof = valid_attestation(
+            attestation, policy, host_id=host_id, current_policy_sha256=current_policy_sha256,
+            current_suite_sha256=current_suite_sha256, current_runtime_sha256=current_runtime_sha256,
+            selection=selection, now=now,
+        )
+        if not experimental and strict and not proof:
+            return {**direct, "action": unavailable, "reason": "missing current proof for this exact selection"}
+
+    if isinstance(host_roster, Path):
+        try:
+            host_roster = _read_input(host_roster)
+        except (ValueError, OSError):
+            return {**direct, "action": "parent_decides", "reason": "unreadable or ambiguous host roster"}
+    if isinstance(host_roster, dict) and isinstance(host_roster.get("models"), dict):
+        direct["available"] = sorted(
+            key for key in host_roster["models"]
+            if isinstance(key, str) and (not available or key in available)
+        )
+    issue = _resolve(host_roster, role, effect == "read-only", available, model, effort)
+    if issue:
+        return {**direct, "action": "parent_decides", "reason": issue, "required_role": role}
+    if (escalation_reason is not None and category != "review"
+            and (model, effort) == (parent_model, parent_effort)):
+        return {**direct, "action": "parent", "reason": "parent already uses the selected model and effort"}
+
+    source = "explicit selection" if explicit else "parent inheritance"
     return {
-        **{key: value for key, value in selected.items() if key != "read_only_role"},
-        "role": routed_role,
-        "task_effect": effect,
-        "read_only_required": effect == "read-only",
-        "service_tier": "unchanged",
-        "available": available,
-        "action": action,
-        "reason": reason,
+        **direct, **selection,
+        "action": "evaluation_only" if experimental else "dispatch",
+        "reason": ("evaluation only, " if experimental else "") + source + " verified against supplied host role",
         "attestation_valid": proof,
-        "routing_only_not_execution_authorization": True,
-        "promotion_status": promotion_reason,
-        "promotion_active": promoted,
+        "promotion_active": False,
+        "escalation_reason": escalation_reason,
+        "evidence_refs": evidence if escalation_reason else [],
     }
+
+
+class _StoreOnce(argparse.Action):
+    """Reject duplicate scalar options before any roster or proof is read."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if option_string is not None:
+            seen = vars(namespace).setdefault("_seen_scalars", set())
+            if self.dest in seen:
+                parser.error(f"ambiguous repeated option {option_string}")
+            seen.add(self.dest)
+        setattr(namespace, self.dest, values)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
+        allow_abbrev=False,
         description="Select a bounded portable execution route."
     )
+    # Only replace the default scalar action. Lists and switches keep their own actions.
+    parser.register("action", None, _StoreOnce)
     choices = [
         "mechanical",
         "exploration",
@@ -334,18 +381,25 @@ def main() -> int:
     parser.add_argument("--mode", default="default")
     parser.add_argument("--task-effect", choices=("read-only", "write"),
                         help="Scope task effects separately from model class; read-only forbids file, tool and external mutations.")
-    parser.add_argument("--available-model", action="append", default=[])
+    parser.add_argument("--available-model", action="append", default=[],
+                        help="Optional additional availability filter. IDs alone cannot establish role support.")
     parser.add_argument(
         "--experimental",
         action="store_true",
         help="Select an evaluation-only route; never authorizes dispatch.",
     )
     parser.add_argument("--permission-denied", action="store_true")
+    parser.add_argument("--host-roster", type=Path, help="Fresh host model and effective role capabilities")
     parser.add_argument("--parent-model")
+    parser.add_argument("--parent-effort")
+    parser.add_argument("--requested-model", help="Exact explicit user choice for this child")
+    parser.add_argument("--requested-effort", help="Exact explicit user choice for this child")
     parser.add_argument("--escalation-reason")
     parser.add_argument("--evidence-ref", action="append", default=[])
     parser.add_argument("--computer-use-available", action="store_true",
                         help="Assert the child has the required tools and intended surface; does not grant access.")
+    parser.add_argument("--require-attestation", action="store_true",
+                        help="Apply a stricter project proof requirement to daily routing")
     parser.add_argument("--attestation", type=Path)
     parser.add_argument("--host-id")
     parser.add_argument("--current-policy-sha256")
@@ -367,25 +421,6 @@ def main() -> int:
         )
     ):
         parser.error("provide one task class (positional or --task-class)")
-    attestation = load_json(args.attestation) if args.attestation else None
-    policy = load_json(POLICY_PATH)
-    promotion_attestation = None
-    promotion_environment = None
-    candidate_deployed = False
-    if category in policy.get("routes", {}) and not (
-        args.mode.lower() == "plan"
-        and (args.task_effect == "write" or category == "implementation"
-             or (category == "mechanical" and args.task_effect is None))
-    ):
-        home = active_codex_home()
-        promotion_attestation, promotion_valid, _ = model_promotion.host_attestation(
-            home, policy, category,
-        )
-        if promotion_valid:
-            promotion_environment = model_promotion.current_environment(home)
-            candidate_deployed = model_promotion.candidate_deployed(
-                home, policy["role_promotion"]["candidates"][category],
-            )
     result = route_execution(
         category,
         mode=args.mode,
@@ -397,15 +432,16 @@ def main() -> int:
         escalation_reason=args.escalation_reason,
         evidence_refs=args.evidence_ref,
         computer_use_available=args.computer_use_available,
-        attestation=attestation,
+        attestation=args.attestation,
+        require_attestation=args.require_attestation,
+        host_roster=args.host_roster,
+        parent_effort=args.parent_effort,
+        requested_model=args.requested_model,
+        requested_effort=args.requested_effort,
         host_id=args.host_id,
         current_policy_sha256=args.current_policy_sha256,
         current_suite_sha256=args.current_suite_sha256,
         current_runtime_sha256=args.current_runtime_sha256,
-        promotion_attestation=promotion_attestation,
-        promotion_environment=promotion_environment,
-        candidate_deployed=candidate_deployed,
-        policy=policy,
     )
     print(json.dumps(result, sort_keys=True))
     return 0
